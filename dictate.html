@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-cqzEo6lzyLZzcEg/v2jlzUECQ5MCkWiASAlhew6dV2c='; style-src 'sha256-DTKvKxa7LXZhsGNSAi9etj3sFSvMPcaE3Do2MMpas10='; connect-src https://ntfy.sh; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0qjtxsI5/hetnNBUxh/L2D4+sve8JLkpKXKf1du/6Vw='; style-src 'sha256-DTKvKxa7LXZhsGNSAi9etj3sFSvMPcaE3Do2MMpas10='; connect-src https://ntfy.sh https://ppng.io; base-uri 'none'; form-action 'none'">
 <title>RDP Dictation</title>
 <style>*{box-sizing:border-box}
 body{margin:0;font:17px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0d1117;color:#e6edf3}
@@ -35,7 +35,9 @@ p{color:#c4ced8}</style>
 </main>
 <script>(() => {
 'use strict';
+// ntfy.sh blocks publishing from other websites since 2026-12-16, so text goes through a piping relay.
 const RELAY = 'https://ntfy.sh';
+const PIPE = 'https://ppng.io';
 const LABEL = 'rdp-dictation/v1/';
 const STORE = 'rdp-dictation.key';
 const ACK_TIMEOUT_MS = 10000;
@@ -132,15 +134,22 @@ async function send(s, withEnter) {
     const id = b64uEnc(crypto.getRandomValues(new Uint8Array(12)));
     const msg = { id, ts: Date.now(), text: parts[i], enter: withEnter && i === parts.length - 1 };
     const waiting = waitForReceipt(id);
+    // A piping POST stays open until the PC receives it, so give up when the PC is not listening.
+    const abort = new AbortController();
+    const giveUp = setTimeout(() => abort.abort(), ACK_TIMEOUT_MS);
     try {
-      const r = await fetch(RELAY + '/' + s.toPc, { method: 'POST', headers: { 'X-Cache': 'no', 'X-Firebase': 'no' }, body: await encrypt(s, msg) });
+      const r = await fetch(PIPE + '/' + s.toPc, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: await encrypt(s, msg), signal: abort.signal });
       if (!r.ok) throw new Error('relay answered HTTP ' + r.status);
     } catch (err) {
       const p = pending.get(id);
       if (p) { clearTimeout(p.timer); pending.delete(id); }
-      status('Could not reach the relay (' + err.message + '). Nothing was typed.');
+      status(abort.signal.aborted
+        ? 'No answer from the PC. Is start-dictation.cmd running? Nothing was typed, so just send again.'
+        : 'Could not reach the relay (' + err.message + '). Nothing was typed.');
       sending = false; refresh();
       return;
+    } finally {
+      clearTimeout(giveUp);
     }
     receipt = await waiting;
     if (!receipt) {
